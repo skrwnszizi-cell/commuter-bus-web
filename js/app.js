@@ -50,6 +50,7 @@ const state = {
 
   passengerSearch: '',
   passengerRouteFilter: null,
+  passengerPendingInviteOnly: false,
 
   voteTargetMonth: nextMonthString(),
   voteRouteFilter: null,
@@ -674,13 +675,16 @@ function renderHomeTab() {
 function renderPassengersTab() {
   const isAdmin = state.userRole === 'ADMIN';
   const q = state.passengerSearch.trim().toLowerCase();
+  const pendingCount = state.passengers.filter((p) => !p.inviteAccepted).length;
   const filtered = state.passengers.filter((p) => {
     if (state.passengerRouteFilter && p.routeId !== state.passengerRouteFilter) return false;
+    if (state.passengerPendingInviteOnly && p.inviteAccepted) return false;
     if (!q) return true;
     return (
       p.name.toLowerCase().includes(q) ||
       p.employeeId.toLowerCase().includes(q) ||
-      p.department.toLowerCase().includes(q)
+      p.department.toLowerCase().includes(q) ||
+      (p.inviteCode || '').toLowerCase().includes(q)
     );
   });
 
@@ -689,17 +693,26 @@ function renderPassengersTab() {
       <div class="row-between">
         <div>
           <h1 class="section-title">탑승객 명단 (${filtered.length}명)</h1>
-          <p class="muted-text">초대코드 발급·공유 및 노선 배정 관리</p>
+          <p class="muted-text">초대코드 송신·재송신 및 노선 배정 관리</p>
         </div>
-        ${isAdmin ? `<button class="btn btn-sm btn-primary" data-action="open-add-passenger">+ 등록</button>` : ''}
+        ${isAdmin
+          ? `<button class="btn btn-sm btn-primary" data-action="open-add-passenger">+ 등록</button>`
+          : `<button class="btn btn-sm btn-soft" data-action="switch-role">관리자 전환</button>`}
       </div>
 
+      ${!isAdmin
+        ? `<div class="card card-warning" style="padding:10px;margin-top:10px;font-size:13px;">초대코드 송신·재송신 및 인원 편집은 우측 상단 <strong>[관리자 전환]</strong>(PIN 입력) 후 이용할 수 있습니다.</div>`
+        : ''}
+
       <div style="margin-top:10px;">
-        <input id="passenger-search-input" class="input" type="search" placeholder="이름, 사번, 부서 검색..." value="${escapeHtml(state.passengerSearch)}" />
+        <input id="passenger-search-input" class="input" type="search" placeholder="이름, 사번, 부서, 초대코드 검색..." value="${escapeHtml(state.passengerSearch)}" />
       </div>
 
       <div class="chips" style="margin-top:10px;">
-        <button class="chip ${state.passengerRouteFilter === null ? 'active' : ''}" data-action="filter-pax-route" data-route="">전체 (${state.passengers.length})</button>
+        <button class="chip ${state.passengerRouteFilter === null && !state.passengerPendingInviteOnly ? 'active' : ''}" data-action="filter-pax-route" data-route="">전체 (${state.passengers.length})</button>
+        ${isAdmin
+          ? `<button class="chip ${state.passengerPendingInviteOnly ? 'active' : ''}" data-action="toggle-pax-pending">초대 미연동만 (${pendingCount})</button>`
+          : ''}
         ${state.routes
           .map((r) => {
             const cnt = state.passengers.filter((p) => p.routeId === r.id).length;
@@ -711,10 +724,11 @@ function renderPassengersTab() {
 
     <section class="card">
       ${filtered.length === 0
-        ? `<div class="empty-box">등록된 탑승객이 없습니다.</div>`
+        ? `<div class="empty-box">조건에 맞는 탑승객이 없습니다.</div>`
         : filtered
-            .map(
-              (p) => `
+            .map((p) => {
+              const hasBeenInvited = Boolean(p.inviteSentAtMillis || p.inviteAccepted);
+              return `
           <div class="rider-row" style="flex-direction:column;align-items:stretch;gap:8px;">
             <div class="row-between">
               <div class="rider-info">
@@ -722,26 +736,26 @@ function renderPassengersTab() {
                   <span>${escapeHtml(p.name)}</span>
                   <span class="badge badge-slate">${escapeHtml(p.employeeId)}</span>
                   ${!p.active ? `<span class="badge badge-red">비활성</span>` : ''}
-                  ${p.inviteAccepted ? `<span class="badge badge-teal">연동완료</span>` : `<span class="badge badge-amber">미연동</span>`}
+                  ${p.inviteAccepted ? `<span class="badge badge-teal">연동완료</span>` : p.inviteSentAtMillis ? `<span class="badge badge-primary">발송됨</span>` : `<span class="badge badge-amber">미발송</span>`}
                 </div>
                 <div class="rider-meta">
                   ${escapeHtml(routeNameOf(p.routeId, state.routes))}${p.department ? ' · ' + escapeHtml(p.department) : ''}${p.phoneNumber ? ' · ' + escapeHtml(p.phoneNumber) : ''}
                 </div>
-                ${isAdmin && p.inviteCode ? `<div class="muted-text" style="margin-top:2px;">초대코드: <strong>${escapeHtml(p.inviteCode)}</strong></div>` : ''}
+                ${isAdmin ? `<div class="muted-text" style="margin-top:2px;color:var(--primary);">초대코드: <strong>${escapeHtml(p.inviteCode || '미발급')}</strong>${p.inviteSentAtMillis ? ` · 최근 발송 ${escapeHtml(formatDateTimeShort(p.inviteSentAtMillis))}` : ''}</div>` : ''}
               </div>
             </div>
             ${isAdmin
               ? `
               <div class="row-wrap">
-                <button class="btn btn-sm btn-soft" data-action="share-invite" data-id="${escapeHtml(p.id)}">📨 초대 공유/복사</button>
+                <button class="btn btn-sm btn-soft" data-action="share-invite" data-id="${escapeHtml(p.id)}">${hasBeenInvited ? '🔄 초대코드 재송신' : '📨 초대코드 송신'}</button>
                 <button class="btn btn-sm btn-outline" data-action="open-edit-passenger" data-id="${escapeHtml(p.id)}">수정</button>
                 <button class="btn btn-sm btn-soft-red" data-action="delete-passenger" data-id="${escapeHtml(p.id)}">삭제</button>
               </div>
             `
               : ''}
           </div>
-        `
-            )
+        `;
+            })
             .join('')}
     </section>
   `;
@@ -1386,46 +1400,95 @@ function openPassengerFormModal(existing = null) {
 }
 
 function openInviteShareModal(passenger) {
-  const code = passenger.inviteCode || generateInviteCode();
-  const paxWithCode = { ...passenger, inviteCode: code };
-  const msg = buildInviteMessage(paxWithCode, state.routes);
+  let currentCode = passenger.inviteCode || generateInviteCode();
+  const hasBeenInvited = Boolean(passenger.inviteSentAtMillis || passenger.inviteAccepted);
+  const initialMsg = buildInviteMessage({ ...passenger, inviteCode: currentCode }, state.routes);
 
   openModal(
-    `${passenger.name}님 초대하기`,
+    hasBeenInvited ? `${passenger.name}님 초대코드 재송신 · 재발급` : `${passenger.name}님 초대코드 송신`,
     `
+      ${passenger.inviteSentAtMillis
+        ? `<p class="muted-text" style="color:var(--primary);margin-bottom:10px;">최근 발송: ${escapeHtml(formatDateTimeShort(passenger.inviteSentAtMillis))} · ${passenger.inviteAccepted ? '연동 완료' : '미연동 (재송신 가능)'}</p>`
+        : ''}
       <div class="field">
-        <label>초대 메시지 (안드로이드 APK + 아이폰 웹앱 링크 포함)</label>
-        <textarea id="inv-msg" class="textarea" rows="8">${escapeHtml(msg)}</textarea>
+        <label for="inv-code">초대코드 (기존 코드 유지 또는 재발급)</label>
+        <input id="inv-code" class="input" value="${escapeHtml(currentCode)}" style="text-transform:uppercase;font-weight:700;" />
+      </div>
+      <div class="row" style="margin-bottom:12px;">
+        <button id="inv-regen" type="button" class="btn btn-sm btn-outline" style="flex:1;">🔄 새 코드 재발급</button>
+        <button id="inv-copy-code" type="button" class="btn btn-sm btn-soft" style="flex:1;">📋 코드만 복사</button>
+      </div>
+      <div class="field">
+        <label for="inv-msg">초대 메시지 (안드로이드 APK + 아이폰 웹앱 링크 포함)</label>
+        <textarea id="inv-msg" class="textarea" rows="8">${escapeHtml(initialMsg)}</textarea>
       </div>
       <div class="row-wrap">
-        <button id="inv-copy" class="btn btn-primary" style="flex:1;">📋 복사하기</button>
+        <button id="inv-copy" class="btn btn-primary" style="flex:1;">📋 ${hasBeenInvited ? '재송신 문구 복사' : '문구 복사'}</button>
         ${navigator.share ? `<button id="inv-share" class="btn btn-teal" style="flex:1;">📤 공유하기</button>` : ''}
-        ${passenger.phoneNumber ? `<a id="inv-sms" class="btn btn-outline" href="sms:${encodeURIComponent(passenger.phoneNumber)}?body=${encodeURIComponent(msg)}">💬 문자</a>` : ''}
+        ${passenger.phoneNumber ? `<a id="inv-sms" class="btn btn-outline" href="sms:${encodeURIComponent(passenger.phoneNumber)}?body=${encodeURIComponent(initialMsg)}">💬 ${hasBeenInvited ? '문자 재송신' : '문자'}</a>` : ''}
       </div>
     `,
     (sheet) => {
-      const markSent = () => api.markInviteSent(passenger.id, code).catch(() => {});
-      sheet.querySelector('#inv-copy').addEventListener('click', async () => {
-        const text = sheet.querySelector('#inv-msg').value;
+      const codeInput = sheet.querySelector('#inv-code');
+      const msgArea = sheet.querySelector('#inv-msg');
+      const smsLink = sheet.querySelector('#inv-sms');
+
+      const syncMessage = () => {
+        currentCode = codeInput.value.trim().toUpperCase() || generateInviteCode();
+        const nextMsg = buildInviteMessage({ ...passenger, inviteCode: currentCode }, state.routes);
+        msgArea.value = nextMsg;
+        if (smsLink) {
+          smsLink.href = `sms:${encodeURIComponent(passenger.phoneNumber)}?body=${encodeURIComponent(nextMsg)}`;
+        }
+      };
+
+      const markSent = () => {
+        currentCode = codeInput.value.trim().toUpperCase() || currentCode;
+        return api.markInviteSent(passenger.id, currentCode).catch(() => {});
+      };
+
+      const copyText = async (text) => {
         try {
           await navigator.clipboard.writeText(text);
-          markSent();
-          showToast('초대 메시지가 클립보드에 복사되었습니다.');
         } catch {
-          sheet.querySelector('#inv-msg').select();
+          const tmp = document.createElement('textarea');
+          tmp.value = text;
+          document.body.appendChild(tmp);
+          tmp.select();
           document.execCommand('copy');
-          markSent();
-          showToast('초대 메시지가 복사되었습니다.');
+          tmp.remove();
         }
+      };
+
+      codeInput.addEventListener('input', syncMessage);
+
+      sheet.querySelector('#inv-regen').addEventListener('click', () => {
+        codeInput.value = generateInviteCode();
+        syncMessage();
+        showToast('새 초대코드가 생성되었습니다. 복사/전송 시 자동 저장됩니다.');
       });
+
+      sheet.querySelector('#inv-copy-code').addEventListener('click', async () => {
+        syncMessage();
+        await copyText(currentCode);
+        await markSent();
+        showToast(`초대코드(${currentCode}) 복사 및 저장 완료`);
+      });
+
+      sheet.querySelector('#inv-copy').addEventListener('click', async () => {
+        await copyText(msgArea.value);
+        await markSent();
+        showToast('초대 메시지가 복사되고 발송 기록이 저장되었습니다.');
+      });
+
       sheet.querySelector('#inv-share')?.addEventListener('click', async () => {
-        const text = sheet.querySelector('#inv-msg').value;
         try {
-          await navigator.share({ title: '출퇴근 버스 앱 초대', text });
-          markSent();
+          await navigator.share({ title: '출퇴근 버스 앱 초대', text: msgArea.value });
+          await markSent();
         } catch (_) {}
       });
-      sheet.querySelector('#inv-sms')?.addEventListener('click', markSent);
+
+      smsLink?.addEventListener('click', markSent);
     }
   );
 }
@@ -1816,6 +1879,11 @@ mainEl.addEventListener('click', async (e) => {
       // Passengers tab
       case 'filter-pax-route':
         state.passengerRouteFilter = el.dataset.route || null;
+        if (!el.dataset.route) state.passengerPendingInviteOnly = false;
+        render();
+        break;
+      case 'toggle-pax-pending':
+        state.passengerPendingInviteOnly = !state.passengerPendingInviteOnly;
         render();
         break;
       case 'open-add-passenger':

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'commuter-bus-pwa-v2';
+const CACHE_NAME = 'commuter-bus-pwa-v3';
 const APP_SHELL = [
   './',
   './index.html',
