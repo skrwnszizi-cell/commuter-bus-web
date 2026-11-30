@@ -179,16 +179,19 @@ export function buildInviteMessage(passenger, routes) {
     : '앱 내 시간표 확인';
   const code = passenger.inviteCode || generateInviteCode();
 
+  const webInviteUrl = `${WEB_APP_URL}?code=${encodeURIComponent(code)}`;
+
   return [
     '[출퇴근 버스 탑승관리 앱 초대]',
     `${passenger.name}님(${passenger.employeeId}), 출퇴근 버스 탑승관리 앱에 초대되었습니다.`,
     '',
     `• 배정 노선: ${routeLabel} (${timeInfo})`,
     `• 초대 코드: ${code}`,
-    `• 아이폰/PC 웹앱: ${WEB_APP_URL}`,
+    `• 아이폰/PC 웹앱: ${webInviteUrl}`,
     `• 안드로이드 앱(APK): ${ANDROID_APK_URL}`,
     '',
-    '접속/설치 후 [현황 > 초대코드 등록]에서 위 코드를 입력해 본인 프로필을 연동해 주세요.'
+    '아이폰은 Safari로 위 웹앱 링크를 연 뒤 [공유(□↑) → 홈 화면에 추가]로 바탕화면 아이콘을 만들어 바로 이용하실 수 있습니다.',
+    '실행 후 [현황 > 초대코드 등록]에서 위 코드를 입력해 본인 프로필을 연동해 주세요.'
   ].join('\n');
 }
 

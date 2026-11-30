@@ -1074,9 +1074,10 @@ function renderNoticesTab() {
         </div>
         <div class="divider"></div>
         <div class="row-wrap">
+          <button class="btn btn-sm btn-soft" data-action="open-ios-guide">📱 아이폰 홈 화면 추가 방법</button>
           ${isAdmin ? `<button class="btn btn-sm btn-outline" data-action="open-change-pin">관리자 PIN 변경</button>` : ''}
           ${isAdmin && state.currentPassengerId ? `<button class="btn btn-sm btn-outline" data-action="reset-profile">내 프로필 연동 해제</button>` : ''}
-          <a class="btn btn-sm btn-soft" href="${ANDROID_APK_URL}" target="_blank" rel="noopener">안드로이드 APK 다운로드</a>
+          <a class="btn btn-sm btn-outline" href="${ANDROID_APK_URL}" target="_blank" rel="noopener">안드로이드 APK 다운로드</a>
         </div>
         <p class="muted-text" style="margin-top:4px;">
           아이폰(Safari)에서는 하단 <strong>공유(□↑) → 홈 화면에 추가</strong>를 누르면 앱 아이콘으로 바로 실행할 수 있습니다.
@@ -1154,14 +1155,14 @@ function openChangePinModal() {
   );
 }
 
-function openRedeemInviteModal() {
+function openRedeemInviteModal(prefillCode = '') {
   openModal(
     '초대코드 등록',
     `
       <p class="sub-text" style="margin-bottom:12px;">관리자에게 받은 초대코드(예: BUS-XXXX-XXXX)를 입력하면 본인 사번 프로필이 고정 연동됩니다.</p>
       <div class="field">
         <label for="invite-code-input">초대코드</label>
-        <input id="invite-code-input" class="input" type="text" placeholder="BUS-XXXX-XXXX" style="text-transform:uppercase;" />
+        <input id="invite-code-input" class="input" type="text" value="${escapeHtml(prefillCode)}" placeholder="BUS-XXXX-XXXX" style="text-transform:uppercase;" />
       </div>
       <button id="redeem-submit" class="btn btn-primary btn-block">프로필 연동하기</button>
     `,
@@ -1181,6 +1182,32 @@ function openRedeemInviteModal() {
         }
       });
     }
+  );
+}
+
+function openIosHomeScreenGuideModal() {
+  openModal(
+    '아이폰 바탕화면(홈 화면) 추가 방법',
+    `
+      <div class="col" style="gap:10px;">
+        <div class="card" style="padding:12px;background:var(--surface-alt);">
+          <strong>1단계. Safari 브라우저에서 열기</strong>
+          <p class="sub-text" style="margin-top:4px;">카카오톡이나 문자 내부 브라우저에서 열었다면, 우측 하단 <strong>Safari로 열기(나침반 아이콘)</strong>를 먼저 눌러 주세요.</p>
+        </div>
+        <div class="card" style="padding:12px;background:var(--surface-alt);">
+          <strong>2단계. 공유(□↑) 버튼 누르기</strong>
+          <p class="sub-text" style="margin-top:4px;">Safari 화면 맨 아래 가운데에 있는 <strong>공유 버튼(네모 위 화살표 □↑)</strong>을 눌러 주세요.</p>
+        </div>
+        <div class="card" style="padding:12px;background:var(--surface-alt);">
+          <strong>3단계. '홈 화면에 추가' 선택</strong>
+          <p class="sub-text" style="margin-top:4px;">메뉴를 살짝 위로 올려 <strong>'홈 화면에 추가'</strong>를 누른 뒤, 우측 상단 <strong>'추가'</strong>를 눌러 주세요.</p>
+        </div>
+        <div class="card" style="padding:12px;background:var(--primary-soft);border-color:var(--primary-border);">
+          <strong>4단계. 바탕화면 아이콘으로 실행</strong>
+          <p class="sub-text" style="margin-top:4px;">바탕화면에 생성된 <strong>'출퇴근 버스'</strong> 아이콘을 누르면 주소창 없는 앱 화면으로 바로 실행됩니다.</p>
+        </div>
+      </div>
+    `
   );
 }
 
@@ -1889,6 +1916,9 @@ mainEl.addEventListener('click', async (e) => {
         showToast('노선이 삭제되었습니다.');
         break;
       }
+      case 'open-ios-guide':
+        openIosHomeScreenGuideModal();
+        break;
       case 'open-change-pin':
         openChangePinModal();
         break;
@@ -1914,10 +1944,25 @@ function initIosInstallBanner() {
   if (isIos && !isStandalone && !dismissed) {
     banner.classList.remove('hidden');
   }
+  banner?.querySelector('.ios-banner-text')?.addEventListener('click', () => {
+    openIosHomeScreenGuideModal();
+  });
   document.getElementById('ios-banner-close')?.addEventListener('click', () => {
     banner.classList.add('hidden');
     localStorage.setItem(STORAGE.IOS_BANNER_DISMISSED, '1');
   });
+}
+
+function handleInviteCodeUrlParam() {
+  const params = new URLSearchParams(window.location.search);
+  const code = (params.get('code') || '').trim().toUpperCase();
+  if (!code) return;
+  params.delete('code');
+  const nextUrl = window.location.pathname + (params.toString() ? `?${params.toString()}` : '') + window.location.hash;
+  window.history.replaceState({}, '', nextUrl);
+  if (!state.currentPassengerId) {
+    openRedeemInviteModal(code);
+  }
 }
 
 async function bootstrap() {
@@ -1962,13 +2007,24 @@ async function bootstrap() {
     render();
   });
 
+  let noticesInitialized = false;
+  let seenNoticeIds = new Set();
   api.observeNotices((notices) => {
+    if (noticesInitialized) {
+      const incoming = notices.find((n) => !seenNoticeIds.has(n.id));
+      if (incoming) {
+        showToast(`📢 새 공지: ${incoming.title}`);
+      }
+    }
+    noticesInitialized = true;
+    seenNoticeIds = new Set(notices.map((n) => n.id));
     state.notices = notices;
     render();
   });
 
   resubscribeDateStreams();
   resubscribeVoteMonthStreams();
+  handleInviteCodeUrlParam();
 
   // Ensure initial render even if Firestore cache is cold
   setTimeout(() => {
