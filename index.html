@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#1D4ED8" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="출퇴근 버스" />
+  <meta name="description" content="사내 출퇴근 셔틀버스 실시간 탑승 현황, 지각 신고, 일자별 사전 투표 및 공지" />
+  <title>출퇴근 버스 탑승관리</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- iOS Home Screen Install Banner -->
+    <div id="ios-install-banner" class="ios-banner hidden" role="region" aria-label="홈 화면 추가 안내">
+      <div class="ios-banner-text">
+        <strong>아이폰 앱처럼 쓰기</strong>
+        <span>하단 <strong>공유(□↑)</strong> 버튼 → <strong>홈 화면에 추가</strong>를 눌러주세요.</span>
+      </div>
+      <button id="ios-banner-close" class="icon-btn" aria-label="닫기">✕</button>
+    </div>
+
+    <!-- Cloud Error Banner -->
+    <div id="cloud-error-banner" class="error-banner hidden"></div>
+
+    <!-- Main Scrollable Content -->
+    <main id="main-content" class="main-content">
+      <div class="loading-screen">
+        <div class="spinner"></div>
+        <p>실시간 버스 현황을 연결하는 중...</p>
+      </div>
+    </main>
+
+    <!-- Bottom Navigation (4 tabs matching Android app) -->
+    <nav class="bottom-nav" aria-label="주요 메뉴">
+      <button class="nav-item active" data-tab="home">
+        <span class="nav-icon" aria-hidden="true">🚌</span>
+        <span class="nav-label">현황</span>
+      </button>
+      <button class="nav-item" data-tab="passengers">
+        <span class="nav-icon" aria-hidden="true">👥</span>
+        <span class="nav-label">탑승객</span>
+      </button>
+      <button class="nav-item" data-tab="vote">
+        <span class="nav-icon" aria-hidden="true">📅</span>
+        <span class="nav-label">일정/투표</span>
+      </button>
+      <button class="nav-item" data-tab="notices">
+        <span class="nav-icon" aria-hidden="true">📢</span>
+        <span class="nav-label">공지/노선</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Modal Container -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div id="modal-sheet" class="modal-sheet"></div>
+  </div>
+
+  <!-- Toast / Snackbar -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
