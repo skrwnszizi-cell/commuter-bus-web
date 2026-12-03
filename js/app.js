@@ -2,7 +2,7 @@ import * as api from './firebase-service.js';
 import {
   ANDROID_APK_URL,
   COMMUTE_TYPES,
-  DEFAULT_ADMIN_PIN,
+  DEFAULT_ADMIN_PIN_HASH,
   DEFAULT_ROUTES,
   VOTE_CHOICES,
   WEB_APP_URL,
@@ -15,6 +15,8 @@ import {
   formatTimeHM,
   formatYearMonthKorean,
   generateInviteCode,
+  hashAdminPin,
+  isValidPinFormat,
   isWeekendISO,
   nextMonthString,
   relativeDayBadge,
@@ -31,6 +33,8 @@ const STORAGE = {
   PASSENGER_ID: 'cb_current_passenger_id',
   PROFILE_LOCKED: 'cb_profile_locked',
   ADMIN_PIN: 'cb_admin_pin',
+  ADMIN_PIN_HASH: 'cb_admin_pin_hash',
+  ADMIN_SESSION_HASH: 'cb_admin_session_hash',
   IOS_BANNER_DISMISSED: 'cb_ios_banner_dismissed'
 };
 
@@ -42,6 +46,10 @@ const state = {
   userRole: localStorage.getItem(STORAGE.ROLE) === 'ADMIN' ? 'ADMIN' : 'PASSENGER',
   currentPassengerId: localStorage.getItem(STORAGE.PASSENGER_ID) || null,
   isProfileLocked: localStorage.getItem(STORAGE.PROFILE_LOCKED) === '1',
+  cloudAdminPinHash: null,
+  adminPinSyncedOnce: false,
+  dataStreamsStarted: false,
+  pendingInviteCode: '',
 
   selectedDate: todayDateString(),
   commuteType: defaultCommuteType(),
@@ -69,6 +77,11 @@ const state = {
 
 // Active Firestore unsubscribe handles
 const unsubs = {
+  adminPin: null,
+  routes: null,
+  passengers: null,
+  holidays: null,
+  notices: null,
   boarding: null,
   late: null,
   selectedDateVotes: null,
@@ -83,7 +96,21 @@ const cloudErrorEl = document.getElementById('cloud-error-banner');
 const modalBackdrop = document.getElementById('modal-backdrop');
 const modalSheet = document.getElementById('modal-sheet');
 const toastContainer = document.getElementById('toast-container');
+const bottomNavEl = document.querySelector('.bottom-nav');
 const navButtons = Array.from(document.querySelectorAll('.nav-item'));
+
+function isAuthenticatedAccess() {
+  return state.userRole === 'ADMIN' || Boolean(state.currentPassengerId);
+}
+
+async function resolveEffectiveAdminPinHash() {
+  if (state.cloudAdminPinHash) return state.cloudAdminPinHash;
+  const cachedHash = localStorage.getItem(STORAGE.ADMIN_PIN_HASH);
+  if (cachedHash) return cachedHash;
+  const legacyPlain = (localStorage.getItem(STORAGE.ADMIN_PIN) || '').trim();
+  if (legacyPlain) return await hashAdminPin(legacyPlain);
+  return DEFAULT_ADMIN_PIN_HASH;
+}
 
 // --- Toast Helper ---
 function showToast(message) {
@@ -279,9 +306,15 @@ function setVoteTargetMonth(ym) {
   render();
 }
 
-function setRole(role) {
+function setRole(role, sessionHash = null) {
   state.userRole = role;
   localStorage.setItem(STORAGE.ROLE, role);
+  if (role === 'ADMIN' && sessionHash) {
+    localStorage.setItem(STORAGE.ADMIN_SESSION_HASH, sessionHash);
+  } else if (role !== 'ADMIN') {
+    localStorage.removeItem(STORAGE.ADMIN_SESSION_HASH);
+  }
+  syncProtectedDataStreams();
   render();
 }
 
@@ -294,7 +327,142 @@ function setCurrentPassenger(passengerId, locked = state.isProfileLocked) {
     localStorage.removeItem(STORAGE.PASSENGER_ID);
   }
   localStorage.setItem(STORAGE.PROFILE_LOCKED, state.isProfileLocked ? '1' : '0');
+  syncProtectedDataStreams();
   render();
+}
+
+function startProtectedDataStreams() {
+  if (state.dataStreamsStarted) return;
+  state.dataStreamsStarted = true;
+
+  unsubs.routes = api.observeRoutes(
+    (routes) => {
+      state.routes = routes;
+      state.ready = true;
+      render();
+    },
+    (errMsg) => {
+      state.cloudError = errMsg;
+      state.ready = true;
+      render();
+    }
+  );
+
+  unsubs.passengers = api.observePassengers(
+    (passengers) => {
+      state.passengers = passengers;
+      render();
+    },
+    (errMsg) => {
+      state.cloudError = errMsg;
+      render();
+    }
+  );
+
+  unsubs.holidays = api.observeHolidays((holidays) => {
+    state.holidays = holidays;
+    render();
+  });
+
+  let noticesInitialized = false;
+  let seenNoticeIds = new Set();
+  unsubs.notices = api.observeNotices((notices) => {
+    if (noticesInitialized) {
+      const incoming = notices.find((n) => !seenNoticeIds.has(n.id));
+      if (incoming) {
+        showToast(`📢 새 공지: ${incoming.title}`);
+      }
+    }
+    noticesInitialized = true;
+    seenNoticeIds = new Set(notices.map((n) => n.id));
+    state.notices = notices;
+    render();
+  });
+
+  resubscribeDateStreams();
+  resubscribeVoteMonthStreams();
+}
+
+function stopProtectedDataStreams() {
+  if (!state.dataStreamsStarted) return;
+  state.dataStreamsStarted = false;
+  unsubs.routes?.();
+  unsubs.passengers?.();
+  unsubs.holidays?.();
+  unsubs.notices?.();
+  unsubs.boarding?.();
+  unsubs.late?.();
+  unsubs.selectedDateVotes?.();
+  unsubs.voteSession?.();
+  unsubs.monthlyVotes?.();
+  unsubs.routes = null;
+  unsubs.passengers = null;
+  unsubs.holidays = null;
+  unsubs.notices = null;
+  unsubs.boarding = null;
+  unsubs.late = null;
+  unsubs.selectedDateVotes = null;
+  unsubs.selectedDateVotesMonth = null;
+  unsubs.voteSession = null;
+  unsubs.monthlyVotes = null;
+  state.passengers = [];
+  state.boardingRecords = [];
+  state.lateReports = [];
+  state.selectedDateVotes = [];
+  state.monthlyVotes = [];
+  state.notices = [];
+}
+
+function syncProtectedDataStreams() {
+  if (isAuthenticatedAccess()) {
+    startProtectedDataStreams();
+  } else {
+    stopProtectedDataStreams();
+  }
+}
+
+function renderAccessGate() {
+  return `
+    <section class="card" style="margin-top:24px;padding:22px 18px;">
+      <div style="text-align:center;margin-bottom:16px;">
+        <div style="font-size:40px;line-height:1;margin-bottom:10px;">🚌</div>
+        <h1 class="section-title" style="font-size:20px;">탑승객 본인 인증</h1>
+        <p class="sub-text" style="margin-top:6px;">
+          사내 출퇴근 버스 등록 임직원 전용 서비스입니다.<br />
+          관리자에게 받은 초대코드를 입력해 시작해 주세요.
+        </p>
+      </div>
+
+      <div class="field">
+        <label for="gate-invite-input">초대코드</label>
+        <input
+          id="gate-invite-input"
+          class="input"
+          type="text"
+          value="${escapeHtml(state.pendingInviteCode)}"
+          placeholder="예: BUS-XXXX-XXXX"
+          style="text-transform:uppercase;"
+          autocomplete="off"
+        />
+      </div>
+
+      <button id="gate-redeem-btn" class="btn btn-primary btn-block" data-action="gate-redeem-invite">
+        초대코드로 시작하기
+      </button>
+
+      <div class="divider"></div>
+
+      <button class="btn btn-outline btn-block" data-action="switch-role">
+        🔐 기사/관리자 PIN 로그인
+      </button>
+
+      <div style="margin-top:14px;text-align:center;">
+        <a class="muted-text" href="${ANDROID_APK_URL}" target="_blank" rel="noopener" style="text-decoration:underline;">
+          안드로이드 전용 앱(APK) 다운로드
+        </a>
+      </div>
+    </section>
+  `;
 }
 
 // --- Rendering ---
@@ -306,11 +474,29 @@ function render() {
     cloudErrorEl.classList.add('hidden');
   }
 
+  const authed = isAuthenticatedAccess();
+  bottomNavEl?.classList.toggle('hidden', !authed);
+
   navButtons.forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === state.activeTab);
   });
 
   if (!state.ready) return;
+
+  if (!authed) {
+    const activeGateEl = document.activeElement;
+    const keepGateFocus = activeGateEl && activeGateEl.id === 'gate-invite-input';
+    const selStart = keepGateFocus ? activeGateEl.selectionStart : null;
+    mainEl.innerHTML = renderAccessGate();
+    if (keepGateFocus) {
+      const nextGateInput = document.getElementById('gate-invite-input');
+      if (nextGateInput) {
+        nextGateInput.focus();
+        if (selStart != null) nextGateInput.setSelectionRange(selStart, selStart);
+      }
+    }
+    return;
+  }
 
   // Preserve search focus if user is actively typing in passenger search input
   const activeEl = document.activeElement;
@@ -684,7 +870,7 @@ function renderPassengersTab() {
       p.name.toLowerCase().includes(q) ||
       p.employeeId.toLowerCase().includes(q) ||
       p.department.toLowerCase().includes(q) ||
-      (p.inviteCode || '').toLowerCase().includes(q)
+      (isAdmin && (p.inviteCode || '').toLowerCase().includes(q))
     );
   });
 
@@ -705,7 +891,7 @@ function renderPassengersTab() {
         : ''}
 
       <div style="margin-top:10px;">
-        <input id="passenger-search-input" class="input" type="search" placeholder="이름, 사번, 부서, 초대코드 검색..." value="${escapeHtml(state.passengerSearch)}" />
+        <input id="passenger-search-input" class="input" type="search" placeholder="${isAdmin ? '이름, 사번, 부서, 초대코드 검색...' : '이름, 사번, 부서 검색...'}" value="${escapeHtml(state.passengerSearch)}" />
       </div>
 
       <div class="chips" style="margin-top:10px;">
@@ -739,7 +925,7 @@ function renderPassengersTab() {
                   ${p.inviteAccepted ? `<span class="badge badge-teal">연동완료</span>` : p.inviteSentAtMillis ? `<span class="badge badge-primary">발송됨</span>` : `<span class="badge badge-amber">미발송</span>`}
                 </div>
                 <div class="rider-meta">
-                  ${escapeHtml(routeNameOf(p.routeId, state.routes))}${p.department ? ' · ' + escapeHtml(p.department) : ''}${p.phoneNumber ? ' · ' + escapeHtml(p.phoneNumber) : ''}
+                  ${escapeHtml(routeNameOf(p.routeId, state.routes))}${p.department ? ' · ' + escapeHtml(p.department) : ''}${isAdmin && p.phoneNumber ? ' · ' + escapeHtml(p.phoneNumber) : ''}
                 </div>
                 ${isAdmin ? `<div class="muted-text" style="margin-top:2px;color:var(--primary);">초대코드: <strong>${escapeHtml(p.inviteCode || '미발급')}</strong>${p.inviteSentAtMillis ? ` · 최근 발송 ${escapeHtml(formatDateTimeShort(p.inviteSentAtMillis))}` : ''}</div>` : ''}
               </div>
@@ -1110,7 +1296,7 @@ function openAdminPinModal() {
   openModal(
     '관리자 모드 전환',
     `
-      <p class="sub-text" style="margin-bottom:12px;">관리자 PIN 4자리를 입력해 주세요. (초기값: 0000)</p>
+      <p class="sub-text" style="margin-bottom:12px;">설정된 관리자 PIN을 입력해 주세요.</p>
       <div class="field">
         <label for="pin-input">관리자 PIN</label>
         <input id="pin-input" class="input" type="password" inputmode="numeric" maxlength="8" placeholder="PIN 입력" autofocus />
@@ -1122,19 +1308,33 @@ function openAdminPinModal() {
     `,
     (sheet) => {
       const input = sheet.querySelector('#pin-input');
-      const submit = () => {
-        const expected = localStorage.getItem(STORAGE.ADMIN_PIN) || DEFAULT_ADMIN_PIN;
-        if (input.value.trim() === expected) {
-          closeModal();
-          setRole('ADMIN');
-          showToast('관리자 모드로 전환되었습니다.');
-        } else {
-          showToast('PIN이 일치하지 않습니다.');
-          input.value = '';
-          input.focus();
+      const btn = sheet.querySelector('#pin-submit');
+      const submit = async () => {
+        const entered = input.value.trim();
+        if (!entered) return;
+        btn.disabled = true;
+        try {
+          const enteredHash = await hashAdminPin(entered);
+          const expectedHash = await resolveEffectiveAdminPinHash();
+          if (enteredHash === expectedHash) {
+            closeModal();
+            setRole('ADMIN', expectedHash);
+            if (!state.cloudAdminPinHash && expectedHash !== DEFAULT_ADMIN_PIN_HASH) {
+              api.saveAdminPinHash(expectedHash).catch(() => {});
+            }
+            showToast('관리자 모드로 전환되었습니다.');
+          } else {
+            showToast('PIN이 일치하지 않습니다.');
+            input.value = '';
+            input.focus();
+            btn.disabled = false;
+          }
+        } catch (err) {
+          showToast(api.formatFirebaseError(err));
+          btn.disabled = false;
         }
       };
-      sheet.querySelector('#pin-submit').addEventListener('click', submit);
+      btn.addEventListener('click', submit);
       input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
     }
   );
@@ -1144,26 +1344,43 @@ function openChangePinModal() {
   openModal(
     '관리자 PIN 변경',
     `
+      <p class="sub-text" style="margin-bottom:12px;">새 PIN은 4~8자리 숫자로 입력해 주세요. 변경 시 Android 앱과 웹앱 모든 기기에 즉시 반영됩니다.</p>
       <div class="field">
         <label for="cur-pin">현재 PIN</label>
         <input id="cur-pin" class="input" type="password" inputmode="numeric" maxlength="8" />
       </div>
       <div class="field">
-        <label for="new-pin">새 PIN (4자리 이상)</label>
+        <label for="new-pin">새 PIN (4~8자리 숫자)</label>
         <input id="new-pin" class="input" type="password" inputmode="numeric" maxlength="8" />
       </div>
-      <button id="save-pin-btn" class="btn btn-primary btn-block">PIN 저장</button>
+      <button id="save-pin-btn" class="btn btn-primary btn-block">PIN 저장 (전체 기기 동기화)</button>
     `,
     (sheet) => {
-      sheet.querySelector('#save-pin-btn').addEventListener('click', () => {
-        const expected = localStorage.getItem(STORAGE.ADMIN_PIN) || DEFAULT_ADMIN_PIN;
+      const btn = sheet.querySelector('#save-pin-btn');
+      btn.addEventListener('click', async () => {
         const cur = sheet.querySelector('#cur-pin').value.trim();
         const next = sheet.querySelector('#new-pin').value.trim();
-        if (cur !== expected) return showToast('현재 PIN이 올바르지 않습니다.');
-        if (next.length < 4) return showToast('새 PIN은 4자리 이상 입력해 주세요.');
-        localStorage.setItem(STORAGE.ADMIN_PIN, next);
-        closeModal();
-        showToast('관리자 PIN이 변경되었습니다.');
+        if (!isValidPinFormat(next)) return showToast('새 PIN은 4~8자리 숫자로 입력해 주세요.');
+        btn.disabled = true;
+        try {
+          const curHash = await hashAdminPin(cur);
+          const expectedHash = await resolveEffectiveAdminPinHash();
+          if (curHash !== expectedHash) {
+            btn.disabled = false;
+            return showToast('현재 PIN이 올바르지 않습니다.');
+          }
+          const newHash = await hashAdminPin(next);
+          await api.saveAdminPinHash(newHash);
+          state.cloudAdminPinHash = newHash;
+          localStorage.setItem(STORAGE.ADMIN_PIN_HASH, newHash);
+          localStorage.setItem(STORAGE.ADMIN_SESSION_HASH, newHash);
+          localStorage.removeItem(STORAGE.ADMIN_PIN);
+          closeModal();
+          showToast('관리자 PIN이 변경되어 모든 기기에 동기화되었습니다.');
+        } catch (err) {
+          showToast(api.formatFirebaseError(err, 'PIN 저장에 실패했습니다.'));
+          btn.disabled = false;
+        }
       });
     }
   );
@@ -1788,6 +2005,14 @@ mainEl.addEventListener('input', (e) => {
   if (e.target.id === 'passenger-search-input') {
     state.passengerSearch = e.target.value;
     render();
+  } else if (e.target.id === 'gate-invite-input') {
+    state.pendingInviteCode = e.target.value.toUpperCase();
+  }
+});
+
+mainEl.addEventListener('keydown', (e) => {
+  if (e.target.id === 'gate-invite-input' && e.key === 'Enter') {
+    document.getElementById('gate-redeem-btn')?.click();
   }
 });
 
@@ -1798,6 +2023,26 @@ mainEl.addEventListener('click', async (e) => {
 
   try {
     switch (action) {
+      case 'gate-redeem-invite': {
+        const input = document.getElementById('gate-invite-input');
+        const code = (input ? input.value : state.pendingInviteCode).trim();
+        if (!code) {
+          showToast('초대코드를 입력해 주세요.');
+          return;
+        }
+        el.disabled = true;
+        try {
+          const pax = await api.redeemInviteCode(code);
+          state.pendingInviteCode = '';
+          setCurrentPassenger(pax.id, true);
+          showToast(`${pax.name}님(${pax.employeeId}) 프로필이 고정 연동되었습니다.`);
+        } catch (err) {
+          showToast(api.formatFirebaseError(err));
+          el.disabled = false;
+        }
+        break;
+      }
+
       case 'switch-role':
         if (state.userRole === 'ADMIN') {
           setRole('PASSENGER');
@@ -2029,12 +2274,18 @@ function handleInviteCodeUrlParam() {
   const nextUrl = window.location.pathname + (params.toString() ? `?${params.toString()}` : '') + window.location.hash;
   window.history.replaceState({}, '', nextUrl);
   if (!state.currentPassengerId) {
-    openRedeemInviteModal(code);
+    state.pendingInviteCode = code;
+    if (isAuthenticatedAccess()) {
+      openRedeemInviteModal(code);
+    } else {
+      render();
+    }
   }
 }
 
 async function bootstrap() {
   initIosInstallBanner();
+  handleInviteCodeUrlParam();
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
@@ -2046,53 +2297,56 @@ async function bootstrap() {
     state.cloudError = api.formatFirebaseError(err, 'Firebase 익명 로그인에 실패했습니다.');
   }
 
-  api.observeRoutes(
-    (routes) => {
-      state.routes = routes;
-      state.ready = true;
-      render();
-    },
-    (errMsg) => {
-      state.cloudError = errMsg;
-      state.ready = true;
-      render();
-    }
-  );
+  // 클라우드 공유 관리자 PIN 해시 구독 및 기존 로컬 PIN 자동 마이그레이션
+  unsubs.adminPin = api.observeAdminPinHash(async (remoteHash) => {
+    state.cloudAdminPinHash = remoteHash;
+    const legacyPlain = (localStorage.getItem(STORAGE.ADMIN_PIN) || '').trim();
 
-  api.observePassengers(
-    (passengers) => {
-      state.passengers = passengers;
-      render();
-    },
-    (errMsg) => {
-      state.cloudError = errMsg;
-      render();
-    }
-  );
+    if (!remoteHash) {
+      if (!state.adminPinSyncedOnce && legacyPlain && legacyPlain !== '0000') {
+        state.adminPinSyncedOnce = true;
+        try {
+          const migratedHash = await hashAdminPin(legacyPlain);
+          await api.saveAdminPinHash(migratedHash);
+          localStorage.setItem(STORAGE.ADMIN_PIN_HASH, migratedHash);
+          localStorage.setItem(STORAGE.ADMIN_SESSION_HASH, migratedHash);
+          localStorage.removeItem(STORAGE.ADMIN_PIN);
+          showToast('설정해 두신 관리자 PIN이 모든 기기에 자동 동기화되었습니다.');
+        } catch (_) {}
+      }
+    } else {
+      state.adminPinSyncedOnce = true;
+      const savedSessionHash = localStorage.getItem(STORAGE.ADMIN_SESSION_HASH);
+      const legacyHash = legacyPlain ? await hashAdminPin(legacyPlain) : null;
 
-  api.observeHolidays((holidays) => {
-    state.holidays = holidays;
-    render();
-  });
+      localStorage.setItem(STORAGE.ADMIN_PIN_HASH, remoteHash);
+      localStorage.removeItem(STORAGE.ADMIN_PIN);
 
-  let noticesInitialized = false;
-  let seenNoticeIds = new Set();
-  api.observeNotices((notices) => {
-    if (noticesInitialized) {
-      const incoming = notices.find((n) => !seenNoticeIds.has(n.id));
-      if (incoming) {
-        showToast(`📢 새 공지: ${incoming.title}`);
+      if (state.userRole === 'ADMIN') {
+        if (savedSessionHash === null && legacyHash === remoteHash) {
+          localStorage.setItem(STORAGE.ADMIN_SESSION_HASH, remoteHash);
+        } else if (savedSessionHash && savedSessionHash !== remoteHash) {
+          setRole('PASSENGER');
+          showToast('관리자 PIN이 변경되어 탑승객 모드로 전환되었습니다.');
+        } else if (savedSessionHash === null) {
+          // 구버전 브라우저 관리자 세션 업그레이드 호환
+          localStorage.setItem(STORAGE.ADMIN_SESSION_HASH, remoteHash);
+        }
       }
     }
-    noticesInitialized = true;
-    seenNoticeIds = new Set(notices.map((n) => n.id));
-    state.notices = notices;
-    render();
+
+    if (!isAuthenticatedAccess() && !state.ready) {
+      state.ready = true;
+      render();
+    }
   });
 
-  resubscribeDateStreams();
-  resubscribeVoteMonthStreams();
-  handleInviteCodeUrlParam();
+  if (isAuthenticatedAccess()) {
+    startProtectedDataStreams();
+  } else {
+    state.ready = true;
+    render();
+  }
 
   // Ensure initial render even if Firestore cache is cold
   setTimeout(() => {

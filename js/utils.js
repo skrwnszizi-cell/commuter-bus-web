@@ -3,7 +3,19 @@ export const ANDROID_APK_URL =
 export const WEB_APP_URL =
   'https://skrwnszizi-cell.github.io/commuter-bus-web/';
 
-export const DEFAULT_ADMIN_PIN = '0000';
+export const DEFAULT_ADMIN_PIN_HASH =
+  'fb400d721a1b3a4f671bc74347d52947ee6bf13dab8e07b50988640608d3e59d';
+
+export async function hashAdminPin(pin) {
+  const text = `commuter_bus_pin_v1:${String(pin ?? '').trim()}`;
+  const bytes = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function isValidPinFormat(pin) {
+  return /^\d{4,8}$/.test(String(pin ?? '').trim());
+}
 
 export const COMMUTE_TYPES = {
   MORNING: { key: 'MORNING', label: '출근 (오전)', shortLabel: '출근' },

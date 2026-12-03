@@ -37,6 +37,7 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 
 const COL = {
+  APP_META: 'app_meta',
   ROUTES: 'bus_routes',
   PASSENGERS: 'passengers',
   BOARDING_RECORDS: 'boarding_records',
@@ -330,6 +331,29 @@ export function observeMonthlyVotes(targetMonth, onData) {
     },
     () => onData([])
   );
+}
+
+export function observeAdminPinHash(onData) {
+  return onSnapshot(
+    doc(db, COL.APP_META, 'security'),
+    (docSnap) => {
+      if (!docSnap.exists()) {
+        onData(null);
+        return;
+      }
+      const hash = String(docSnap.data()?.adminPinHash || '').trim();
+      onData(hash || null);
+    },
+    () => onData(null)
+  );
+}
+
+export async function saveAdminPinHash(pinHash) {
+  await ensureAuthenticated();
+  await setDoc(doc(db, COL.APP_META, 'security'), {
+    adminPinHash: String(pinHash || '').trim(),
+    updatedAtMillis: Date.now()
+  });
 }
 
 export function observeNotices(onData) {
